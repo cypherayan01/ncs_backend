@@ -436,7 +436,7 @@ class EnhancedChatService:
                     chat_phase="job_searching",
                     location_searched=search_response.location_searched,
                     location_matches=search_response.location_matches,
-                    suggestions=self._get_location_alternative_suggestions(location)
+                    suggestions=[]
                 )
 
         except Exception as e:
@@ -839,7 +839,7 @@ class EnhancedChatService:
         """Format no results response"""
         location = search_response.location_searched
 
-        response_parts = [f"No jobs found for {location}\n"]
+        response_parts = [f"No jobs are available for the selected criteria in {location}."]
 
         if search_response.location_matches:
             matched_locations = []
@@ -849,17 +849,9 @@ class EnhancedChatService:
                 matched_locations.extend(search_response.location_matches["districts"])
 
             if matched_locations:
-                response_parts.append(f"I searched in: {', '.join(matched_locations)}\n")
+                response_parts.append(f"\nSearched in: {', '.join(matched_locations)}")
             else:
-                response_parts.append(f"Location '{location}' might not be in our database.\n")
-
-        response_parts.extend([
-            "Try these alternatives:",
-            "- Search in nearby cities or states",
-            "- Remove specific skill requirements",
-            "- Try broader job categories",
-            "- Check for remote work opportunities"
-        ])
+                response_parts.append(f"\nLocation '{location}' might not be in our database.")
 
         return "\n".join(response_parts)
 
@@ -1002,19 +994,19 @@ class EnhancedChatService:
                 )
             else:
                 return ChatResponse(
-                    response=f"No jobs found in {location} with your current skills. Try:\n- Different location nearby\n- Broader skill categories\n- Remote opportunities",
+                    response=f"No jobs are available for the selected criteria in {location}.",
                     message_type="text",
                     chat_phase="job_results",
-                    suggestions=["Remote jobs", "Jobs in Mumbai", "Nearby cities", "Different skills"]
+                    suggestions=[]
                 )
 
         except Exception as e:
             logger.error(f"CV location followup failed: {e}")
             return ChatResponse(
-                response="I had trouble searching in that location. Try asking about jobs in major cities like Mumbai, Delhi, or Bangalore.",
+                response="No jobs are available for the selected criteria in that location.",
                 message_type="text",
                 chat_phase="job_results",
-                suggestions=["Jobs in Mumbai", "Delhi positions", "Bangalore jobs", "Remote work"]
+                suggestions=[]
             )
 
     async def _handle_cv_more_jobs(self, cv_profile) -> ChatResponse:

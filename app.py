@@ -18,7 +18,7 @@ from config.settings import logger, embedding_executor
 from config.database import DatabasePool
 
 # Import services
-from services.embedding_service import LocalEmbeddingService
+from services.azure_embedding_service import create_embedding_service
 from services.vector_store import FAISSVectorStore
 from services.gpt_service import GPTService
 from services.course_service import CourseRecommendationService
@@ -32,13 +32,16 @@ from controllers import job_controller, chat_controller, cv_controller, course_c
 from utils.cv_processor import CVProcessor
 
 
-# Initialize services
-embedding_service = LocalEmbeddingService()
+# Initialize services - use Azure or local embedding service based on config
+embedding_service = create_embedding_service()
 vector_store = FAISSVectorStore()
 gpt_service = GPTService()
 course_service = CourseRecommendationService()
 enhanced_chat_service = EnhancedChatService()
 cv_chat_service = CVChatService()
+
+# Initialize production search service for complete initialization
+production_search_service = None
 
 cv_processor = CVProcessor(
     model_path="all-MiniLM-L6-v2",
@@ -76,17 +79,38 @@ async def lifespan(app: FastAPI):
         logger.error(f"❌ Pool initialization failed: {e}")
         raise
 
-    # Load FAISS index
+    # Initialize production search service
     try:
-        logger.info("Loading FAISS job search index...")
-        await vector_store.load_jobs_from_db(embedding_service=embedding_service)
-        logger.info("✓ Job search index loaded successfully")
+        from services.production_search_service import ProductionSearchService
+        global production_search_service
+        production_search_service = ProductionSearchService(embedding_service)
+        logger.info("✓ Production search service created")
     except Exception as e:
-        logger.error(f"❌ Index load failed: {e}")
+        logger.warning(f"⚠️ Production search service not available: {e}")
+        production_search_service = None
+
+    # AUTO-INITIALIZE ALL INDICES AND MODELS
+    try:
+        from services.startup_initializer import auto_initialize_on_startup
+        
+        logger.info("🚀 Starting comprehensive initialization...")
+        initialization_result = await auto_initialize_on_startup(
+            embedding_service, 
+            vector_store, 
+            production_search_service
+        )
+        
+        if initialization_result["status"] == "quick_start":
+            logger.info("✅ Application ready - using existing indices")
+        else:
+            logger.info(f"✅ Full initialization completed in {initialization_result.get('total_time_seconds', 0):.1f}s")
+        
+    except Exception as e:
+        logger.error(f"❌ Comprehensive initialization failed: {e}")
         raise
 
     # Initialize controller services
-    job_controller.init_services(embedding_service, vector_store, gpt_service)
+    job_controller.init_services(embedding_service, vector_store, gpt_service, production_search_service)
     chat_controller.init_services(enhanced_chat_service)
     cv_controller.init_services(embedding_service, vector_store, gpt_service, cv_chat_service, cv_processor)
     course_controller.init_services(course_service)
@@ -97,6 +121,8 @@ async def lifespan(app: FastAPI):
     # Shutdown
     logger.info("=== API Shutting Down ===")
     try:
+        # Cleanup optimized vector store
+        await vector_store.cleanup()
         await DatabasePool.close()
         embedding_executor.shutdown(wait=True)
         logger.info("✓ Shutdown completed successfully")

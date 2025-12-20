@@ -359,7 +359,7 @@ async def upload_file(file: UploadFile = File(...)):
                     complete_jobs = await get_complete_job_details(job_ids)
                     
                     # Format results similar to legacy format but with enhanced data
-                    for job_data in ranked_jobs[:20]:
+                    for job_data in ranked_jobs[:10]:
                         complete_job = next(
                             (j for j in complete_jobs if j["ncspjobid"] == job_data["ncspjobid"]), 
                             {}

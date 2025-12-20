@@ -15,3 +15,11 @@ spacy
 python-multipart
 pillow
 dotenv
+# Production-level search dependencies
+rank-bm25
+hnswlib
+scikit-learn
+networkx
+numpy
+pandas
+python-Levenshtein

@@ -532,7 +532,7 @@ class LocationJobSearchService:
         if conditions:
             base_query += " WHERE " + " AND ".join(conditions)
         
-        base_query += " ORDER BY ncspjobid DESC LIMIT 2000"
+        base_query += " ORDER BY ncspjobid DESC"  # Removed arbitrary limit for production use
         
         logger.info(f"Built query with {len(params)} params")
         return base_query, params
