@@ -3,7 +3,8 @@ import asyncio
 import pickle
 import threading
 import logging
-from typing import List, Dict
+import time
+from typing import List, Dict, Optional
 
 import numpy as np
 import faiss
@@ -11,21 +12,32 @@ import asyncpg
 from fastapi import HTTPException
 
 from config.database import DB_CONFIG
+from .optimized_embedding_pipeline import OptimizedEmbeddingService
 
 logger = logging.getLogger(__name__)
 
 
 class FAISSVectorStore:
-    """FAISS-based vector store for job similarity search"""
+    """FAISS-based vector store for job similarity search with optimized embedding pipeline"""
 
     def __init__(self, dimension: int = 384):
-        self.dimension = dimension
+        # Auto-detect embedding dimension from environment
+        azure_embedding = os.getenv('AZURE_EMBEDDING_DEPLOYMENT')
+        if azure_embedding and 'ada-002' in azure_embedding:
+            self.dimension = 1536  # Azure Ada-002 dimension
+        else:
+            self.dimension = dimension  # Default/local dimension
         self.index = None
         self.job_metadata = []
         self.is_loaded = False
         self._lock = threading.Lock()
         self.index_file = "faiss_job_index.bin"
         self.metadata_file = "job_metadata.pkl"
+        
+        # NEW: Optimized embedding service for faster processing
+        self.optimized_embedding_service = OptimizedEmbeddingService()
+        
+        logger.info(f"Initialized FAISS vector store with optimized pipeline, dimension: {self.dimension}")
 
     async def load_jobs_from_db(self, force_reload: bool = False, embedding_service=None):
         """Load jobs from PostgreSQL and build/load FAISS index"""
@@ -47,7 +59,8 @@ class FAISSVectorStore:
                     self.is_loaded = True
                     return
 
-                logger.info("Building new FAISS index from database...")
+                logger.info("Building new FAISS index from database with optimized pipeline...")
+                start_time = time.time()
 
                 # Connect to database and fetch jobs
                 conn = await asyncpg.connect(**DB_CONFIG)
@@ -92,9 +105,9 @@ class FAISSVectorStore:
                             'description': row['description']
                         })
 
-                    # Generate embeddings for all jobs
-                    logger.info("Generating embeddings for all jobs...")
-                    embeddings = await self._generate_job_embeddings(job_texts, embedding_service)
+                    # NEW: Generate embeddings using optimized pipeline
+                    logger.info("Generating embeddings with optimized pipeline...")
+                    embeddings = await self.optimized_embedding_service.embed_documents_optimized(job_texts)
 
                     # Create FAISS index
                     self.index = faiss.IndexFlatIP(self.dimension)
@@ -109,7 +122,17 @@ class FAISSVectorStore:
                     with open(self.metadata_file, 'wb') as f:
                         pickle.dump(self.job_metadata, f)
 
-                    logger.info(f"Built FAISS index with {self.index.ntotal} jobs and saved to disk")
+                    elapsed_time = time.time() - start_time
+                    throughput = len(job_texts) / elapsed_time
+                    
+                    logger.info(f"Built optimized FAISS index with {self.index.ntotal} jobs in {elapsed_time:.2f}s "
+                               f"({throughput:.1f} jobs/sec) and saved to disk")
+                    
+                    # Get optimization stats
+                    cache_stats = await self.optimized_embedding_service.get_cache_stats()
+                    logger.info(f"Embedding cache: {cache_stats['cache_size']} entries, "
+                               f"{cache_stats['hit_rate_percent']:.1f}% hit rate")
+                    
                     self.is_loaded = True
 
                 finally:
@@ -119,28 +142,67 @@ class FAISSVectorStore:
                 logger.error(f"Failed to load jobs into FAISS: {e}")
                 raise HTTPException(status_code=503, detail="Failed to initialize job search index")
 
-    async def _generate_job_embeddings(self, job_texts: List[str], embedding_service) -> List[List[float]]:
-        """Generate embeddings for job texts using the embedding service"""
-        embeddings = []
-        batch_size = 10
+    async def _generate_job_embeddings(self, job_texts: List[str], embedding_service=None) -> List[List[float]]:
+        """
+        Legacy method for backward compatibility - now uses optimized pipeline
+        The embedding_service parameter is ignored in favor of optimized service
+        """
+        logger.info("Legacy method called - using optimized embedding pipeline")
+        return await self.optimized_embedding_service.embed_documents_optimized(job_texts)
 
-        for i in range(0, len(job_texts), batch_size):
-            batch = job_texts[i:i + batch_size]
-            logger.info(f"Processing batch {i//batch_size + 1}/{(len(job_texts) + batch_size - 1)//batch_size}")
+    async def add_new_jobs(self, new_job_texts: List[str], new_job_metadata: List[Dict]) -> None:
+        """Add new jobs to existing index using optimized pipeline"""
+        if not self.is_loaded:
+            logger.warning("Index not loaded, cannot add jobs")
+            return
+        
+        logger.info(f"Adding {len(new_job_texts)} new jobs to index with optimized pipeline")
+        
+        try:
+            # Generate embeddings using optimized service
+            embeddings = await self.optimized_embedding_service.embed_documents_optimized(new_job_texts)
+            
+            # Add to FAISS index
+            embeddings_array = np.array(embeddings, dtype=np.float32)
+            faiss.normalize_L2(embeddings_array)
+            
+            with self._lock:
+                self.index.add(embeddings_array)
+                self.job_metadata.extend(new_job_metadata)
+                
+                # Save updated index
+                faiss.write_index(self.index, self.index_file)
+                with open(self.metadata_file, 'wb') as f:
+                    pickle.dump(self.job_metadata, f)
+            
+            logger.info(f"Successfully added {len(new_job_texts)} jobs to index")
+            
+        except Exception as e:
+            logger.error(f"Failed to add new jobs: {e}")
+            raise
 
-            batch_embeddings = []
-            for text in batch:
-                try:
-                    embedding = await embedding_service.get_embedding(text)
-                    batch_embeddings.append(embedding)
-                except Exception as e:
-                    logger.error(f"Failed to generate embedding for job text: {e}")
-                    batch_embeddings.append([0.0] * self.dimension)
+    async def get_optimization_stats(self) -> Dict[str, any]:
+        """Get performance statistics from optimized pipeline"""
+        try:
+            cache_stats = await self.optimized_embedding_service.get_cache_stats()
+            
+            return {
+                "faiss_index_size": self.index.ntotal if self.index else 0,
+                "embedding_cache_stats": cache_stats,
+                "is_loaded": self.is_loaded,
+                "dimension": self.dimension
+            }
+        except Exception as e:
+            logger.error(f"Failed to get optimization stats: {e}")
+            return {"error": str(e)}
 
-            embeddings.extend(batch_embeddings)
-            await asyncio.sleep(0.1)
-
-        return embeddings
+    async def cleanup(self) -> None:
+        """Cleanup optimized service resources"""
+        try:
+            await self.optimized_embedding_service.stop_workers()
+            logger.info("Cleaned up optimized embedding service")
+        except Exception as e:
+            logger.warning(f"Cleanup warning: {e}")
 
     async def search_similar_jobs(self, query_embedding: List[float], top_k: int = 10) -> List[Dict]:
         """Search for similar jobs using FAISS"""

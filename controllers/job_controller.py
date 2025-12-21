@@ -13,6 +13,7 @@ from models.job import (
 from services.embedding_service import LocalEmbeddingService
 from services.vector_store import FAISSVectorStore
 from services.gpt_service import GPTService
+from services.production_search_service import ProductionSearchService
 from db.job_repository import get_complete_job_details
 from dotenv import load_dotenv
 
@@ -26,17 +27,59 @@ router = APIRouter()
 embedding_service: LocalEmbeddingService = None
 vector_store: FAISSVectorStore = None
 gpt_service: GPTService = None
+production_search_service: ProductionSearchService = None
 
 
-def init_services(embed_svc: LocalEmbeddingService, vec_store: FAISSVectorStore, gpt_svc: GPTService):
+def init_services(embed_svc: LocalEmbeddingService, vec_store: FAISSVectorStore, gpt_svc: GPTService, prod_search_svc=None):
     """Initialize services from main app"""
-    global embedding_service, vector_store, gpt_service
+    global embedding_service, vector_store, gpt_service, production_search_service
     embedding_service = embed_svc
     vector_store = vec_store
     gpt_service = gpt_svc
+    
+    # Use passed production service or create new one
+    if prod_search_svc:
+        production_search_service = prod_search_svc
+    else:
+        production_search_service = ProductionSearchService(embed_svc)
 
 
 
+
+
+@router.post("/search_jobs_production", response_model=dict)
+async def search_jobs_production(request: JobSearchRequest) -> dict:
+    """
+    Production-level job search with hybrid search, ML training, and cross-encoder reranking
+    """
+    try:
+        logger.info(f"Production job search request: {len(request.skills)} skills, limit: {request.limit}")
+        
+        # Ensure production service is initialized
+        if not production_search_service.is_initialized:
+            logger.info("Initializing production search service...")
+            await production_search_service.initialize()
+        
+        # Convert skills list to query string
+        query = " ".join(request.skills)
+        
+        # Perform production search
+        search_results = await production_search_service.search_jobs(
+            query=query,
+            skills=request.skills,
+            top_k=request.limit
+        )
+        
+        # Add legacy compatibility fields
+        search_results['query_skills'] = request.skills
+        
+        logger.info(f"Production search completed: {search_results['total_found']} results in {search_results['processing_time_ms']}ms")
+        
+        return search_results
+        
+    except Exception as e:
+        logger.error(f"Production job search failed: {e}")
+        raise HTTPException(status_code=500, detail=f"Production search failed: {str(e)}")
 
 
 @router.post("/search_jobs", response_model=JobSearchResponse)
@@ -497,3 +540,245 @@ async def consume_api_test_endpoint():
     except Exception as e:
         logger.error(f"Error in consume_api_test_endpoint: {e}")
         raise HTTPException(status_code=500, detail=f"Internal server error: {str(e)}")
+
+
+# Production system management endpoints
+
+@router.get("/search_suggestions")
+async def get_search_suggestions(q: str, context: str = None):
+    """Get intelligent search suggestions with AI enhancement"""
+    try:
+        if not production_search_service or not production_search_service.is_initialized:
+            return {"suggestions": [], "message": "Production service not ready"}
+        
+        # Parse context skills if provided
+        context_skills = []
+        if context:
+            context_skills = [skill.strip() for skill in context.split(',') if skill.strip()]
+        
+        suggestions = await production_search_service.get_search_suggestions(q, context_skills)
+        return suggestions
+        
+    except Exception as e:
+        logger.error(f"Failed to get search suggestions: {e}")
+        return {"suggestions": [], "error": str(e)}
+
+
+@router.get("/service_status")
+async def get_service_status():
+    """Get status of all production services including optimization stats"""
+    try:
+        base_status = {"status": "not_initialized", "services": {}}
+        
+        if production_search_service:
+            base_status = await production_search_service.get_service_status()
+        
+        # Add optimization stats from vector store
+        if vector_store:
+            try:
+                optimization_stats = await vector_store.get_optimization_stats()
+                base_status["optimization"] = {
+                    "faiss_index_loaded": optimization_stats.get("is_loaded", False),
+                    "total_jobs_indexed": optimization_stats.get("faiss_index_size", 0),
+                    "embedding_dimension": optimization_stats.get("dimension", "unknown"),
+                    "cache_stats": optimization_stats.get("embedding_cache_stats", {})
+                }
+                
+                # Check if optimization is active
+                has_optimized_service = hasattr(vector_store, 'optimized_embedding_service')
+                base_status["optimization"]["optimized_pipeline_active"] = has_optimized_service
+                
+            except Exception as opt_e:
+                logger.warning(f"Could not get optimization stats: {opt_e}")
+                base_status["optimization"] = {"status": "error", "error": str(opt_e)}
+        
+        return base_status
+        
+    except Exception as e:
+        logger.error(f"Failed to get service status: {e}")
+        return {"status": "error", "error": str(e)}
+
+
+@router.post("/initialize_production")
+async def initialize_production_system(force_retrain: bool = False):
+    """Initialize or reinitialize the production search system with optimized pipeline"""
+    try:
+        initialization_results = {}
+        start_time = asyncio.get_event_loop().time()
+        
+        # Initialize production search service if available
+        if production_search_service:
+            logger.info(f"Initializing production system (force_retrain={force_retrain})...")
+            await production_search_service.initialize(force_retrain)
+            initialization_results["production_service"] = "initialized"
+        
+        # Initialize/rebuild optimized vector store
+        if vector_store:
+            logger.info("Initializing optimized vector store...")
+            vector_start = asyncio.get_event_loop().time()
+            
+            await vector_store.load_jobs_from_db(force_reload=force_retrain)
+            
+            vector_time = asyncio.get_event_loop().time() - vector_start
+            optimization_stats = await vector_store.get_optimization_stats()
+            
+            initialization_results["vector_store"] = {
+                "status": "ready",
+                "rebuild_time_seconds": vector_time,
+                "total_jobs_indexed": optimization_stats.get("faiss_index_size", 0),
+                "cache_stats": optimization_stats.get("embedding_cache_stats", {})
+            }
+        
+        total_time = asyncio.get_event_loop().time() - start_time
+        
+        return {
+            "message": "Production system with optimization initialized successfully",
+            "force_retrain": force_retrain,
+            "status": "ready",
+            "initialization_time_seconds": total_time,
+            "components": initialization_results
+        }
+        
+    except Exception as e:
+        logger.error(f"Failed to initialize production system: {e}")
+        raise HTTPException(status_code=500, detail=f"Initialization failed: {str(e)}")
+
+
+@router.post("/retrain_models")
+async def retrain_models():
+    """Retrain all ML models with latest data"""
+    try:
+        if not production_search_service:
+            raise HTTPException(status_code=503, detail="Production service not available")
+        
+        logger.info("Starting model retraining...")
+        await production_search_service.retrain_models()
+        
+        return {
+            "message": "Models retrained successfully",
+            "status": "completed"
+        }
+        
+    except Exception as e:
+        logger.error(f"Model retraining failed: {e}")
+        raise HTTPException(status_code=500, detail=f"Retraining failed: {str(e)}")
+
+
+@router.get("/cache_stats")
+async def get_cache_statistics():
+    """Get cache statistics for monitoring"""
+    try:
+        from services.cache_manager import get_cache_statistics
+        stats = get_cache_statistics()
+        return stats
+        
+    except Exception as e:
+        logger.error(f"Failed to get cache stats: {e}")
+        return {"error": str(e)}
+
+
+@router.post("/clear_cache")
+async def clear_all_cache():
+    """Clear all caches - useful for development"""
+    try:
+        from services.cache_manager import clear_all_caches
+        clear_all_caches()
+        
+        return {"message": "All caches cleared successfully"}
+        
+    except Exception as e:
+        logger.error(f"Failed to clear caches: {e}")
+        raise HTTPException(status_code=500, detail=f"Cache clearing failed: {str(e)}")
+
+
+@router.get("/optimization_status")
+async def get_optimization_status():
+    """Get detailed optimization status and performance metrics"""
+    try:
+        if not vector_store:
+            return {"status": "vector_store_not_available"}
+        
+        # Get optimization statistics
+        optimization_stats = await vector_store.get_optimization_stats()
+        
+        # Check if files exist
+        import os
+        file_status = {
+            "faiss_index_exists": os.path.exists("faiss_job_index.bin"),
+            "metadata_exists": os.path.exists("job_metadata.pkl"),
+            "cache_exists": os.path.exists("optimized_embeddings_cache.pkl")
+        }
+        
+        # Check database record count
+        try:
+            from config.database import DB_CONFIG
+            import asyncpg
+            
+            conn = await asyncpg.connect(**DB_CONFIG)
+            try:
+                db_record_count = await conn.fetchval("""
+                    SELECT COUNT(*) 
+                    FROM vacancies_summary
+                    WHERE (keywords IS NOT NULL AND keywords != '')
+                       OR (description IS NOT NULL AND description != '')
+                """)
+            finally:
+                await conn.close()
+        except Exception:
+            db_record_count = "unknown"
+        
+        return {
+            "optimization_active": hasattr(vector_store, 'optimized_embedding_service'),
+            "faiss_status": {
+                "loaded": optimization_stats.get("is_loaded", False),
+                "indexed_jobs": optimization_stats.get("faiss_index_size", 0),
+                "dimension": optimization_stats.get("dimension", "unknown")
+            },
+            "embedding_cache": optimization_stats.get("embedding_cache_stats", {}),
+            "file_status": file_status,
+            "database_records": db_record_count,
+            "sync_status": "in_sync" if optimization_stats.get("faiss_index_size", 0) == db_record_count else "out_of_sync"
+        }
+        
+    except Exception as e:
+        logger.error(f"Failed to get optimization status: {e}")
+        return {"status": "error", "error": str(e)}
+
+
+@router.post("/rebuild_index")
+async def rebuild_vector_index(force: bool = False):
+    """Rebuild the vector index with optimized pipeline"""
+    try:
+        if not vector_store:
+            raise HTTPException(status_code=503, detail="Vector store not available")
+        
+        logger.info(f"Starting vector index rebuild (force={force})...")
+        start_time = asyncio.get_event_loop().time()
+        
+        # Check if rebuild is needed
+        if not force:
+            optimization_stats = await vector_store.get_optimization_stats()
+            if optimization_stats.get("is_loaded", False):
+                return {
+                    "message": "Index already exists. Use force=true to rebuild anyway.",
+                    "current_stats": optimization_stats
+                }
+        
+        # Perform rebuild
+        await vector_store.load_jobs_from_db(force_reload=True)
+        
+        # Get final stats
+        rebuild_time = asyncio.get_event_loop().time() - start_time
+        final_stats = await vector_store.get_optimization_stats()
+        
+        return {
+            "message": "Vector index rebuilt successfully",
+            "rebuild_time_seconds": rebuild_time,
+            "jobs_indexed": final_stats.get("faiss_index_size", 0),
+            "cache_stats": final_stats.get("embedding_cache_stats", {}),
+            "throughput_jobs_per_second": final_stats.get("faiss_index_size", 0) / rebuild_time if rebuild_time > 0 else 0
+        }
+        
+    except Exception as e:
+        logger.error(f"Failed to rebuild index: {e}")
+        raise HTTPException(status_code=500, detail=f"Index rebuild failed: {str(e)}")
