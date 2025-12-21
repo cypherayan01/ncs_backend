@@ -133,6 +133,8 @@ class ProductionSearchService:
                     # Use enhanced skills for search
                     expanded_skills = semantic_enhancement.get('enhanced_skills', search_skills)
                     logger.info(f"AI enhanced skills: {len(search_skills)} → {len(expanded_skills)}")
+                    expanded_skills = expanded_skills[:10]
+                    logger.info(f"Expanded skills: {expanded_skills}")
                     
                 except Exception as e:
                     logger.warning(f"AI semantic enhancement failed: {e}")

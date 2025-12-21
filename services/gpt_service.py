@@ -160,7 +160,7 @@ Required format: [{{"ncspjobid": 123, "title": "Job Title", "match_percentage": 
             except json.JSONDecodeError as e:
                 logger.error(f"Failed to parse GPT response: {e}")
 
-            # Fallback to similarity-based ranking
+            # Fallback to similarity-based ranking 
             return GPTService._fallback_ranking(skills, processed_jobs)
 
         except Exception as e:

@@ -152,7 +152,7 @@ class DynamicSemanticService:
         """
 
         try:
-            response = await self.openai_client.chat.completions.create(
+            response = self.openai_client.chat.completions.create(
                 model=self.gpt_deployment,  # Using Azure deployment
                 messages=[
                     {
@@ -220,7 +220,7 @@ class DynamicSemanticService:
         """
 
         try:
-            response = await self.openai_client.chat.completions.create(
+            response = self.openai_client.chat.completions.create(
                 model=self.gpt_deployment,
                 messages=[
                     {
@@ -285,7 +285,7 @@ class DynamicSemanticService:
         """
 
         try:
-            response = await self.openai_client.chat.completions.create(
+            response = self.openai_client.chat.completions.create(
                 model=self.gpt_deployment,
                 messages=[
                     {
@@ -342,7 +342,7 @@ class DynamicSemanticService:
         """
 
         try:
-            response = await self.openai_client.chat.completions.create(
+            response = self.openai_client.chat.completions.create(
                 model=self.gpt_deployment,
                 messages=[
                     {
@@ -392,7 +392,7 @@ class DynamicSemanticService:
         """
 
         try:
-            response = await self.openai_client.chat.completions.create(
+            response = self.openai_client.chat.completions.create(
                 model=self.gpt_deployment,
                 messages=[
                     {

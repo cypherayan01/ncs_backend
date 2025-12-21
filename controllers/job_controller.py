@@ -47,8 +47,8 @@ def init_services(embed_svc: LocalEmbeddingService, vec_store: FAISSVectorStore,
 
 
 
-@router.post("/search_jobs_production", response_model=dict)
-async def search_jobs_production(request: JobSearchRequest) -> dict:
+@router.post("/search_jobs_production", response_model=JobSearchResponse)
+async def search_jobs_production(request: JobSearchRequest) -> JobSearchResponse:
     """
     Production-level job search with hybrid search, ML training, and cross-encoder reranking
     """
@@ -60,8 +60,8 @@ async def search_jobs_production(request: JobSearchRequest) -> dict:
             logger.info("Initializing production search service...")
             await production_search_service.initialize()
         
-        # Convert skills list to query string
-        query = " ".join(request.skills)
+        # Use GPT to expand skills into optimized search text
+        query = await gpt_service.expand_skills_text(request.skills)
         
         # Perform production search
         search_results = await production_search_service.search_jobs(
@@ -70,12 +70,77 @@ async def search_jobs_production(request: JobSearchRequest) -> dict:
             top_k=request.limit
         )
         
-        # Add legacy compatibility fields
-        search_results['query_skills'] = request.skills
+        # Debug: Log the structure of search_results
+        logger.info(f"Search results type: {type(search_results)}")
+        logger.info(f"Search results keys: {list(search_results.keys()) if isinstance(search_results, dict) else 'Not a dict'}")
+        
+        # Check if search_results is a dictionary
+        if not isinstance(search_results, dict):
+            logger.error(f"Expected dict, got {type(search_results)}: {search_results}")
+            return JobSearchResponse(
+                jobs=[],
+                query_skills=request.skills,
+                total_found=0,
+                processing_time_ms=0
+            )
+        
+        # Transform production results to match JobSearchResponse format
+        job_results = []
+        results_list = search_results.get('results', [])
+        
+        # Debug: Log the results structure
+        logger.info(f"Results list type: {type(results_list)}, length: {len(results_list) if isinstance(results_list, list) else 'Not a list'}")
+        
+        for i, result in enumerate(results_list):
+            try:
+                # Debug: Log each result structure
+                if i == 0:  # Only log first result to avoid spam
+                    logger.info(f"First result type: {type(result)}")
+                    logger.info(f"First result keys: {list(result.keys()) if isinstance(result, dict) else 'Not a dict'}")
+                
+                # Check if result is a dictionary
+                if not isinstance(result, dict):
+                    logger.warning(f"Result {i} is not a dict: {type(result)} - {result}")
+                    continue
+                
+                job_result = JobResult(
+                    ncspjobid=str(result.get('job_id', '')),
+                    title=result.get('title', ''),
+                    match_percentage=float(result.get('relevance_score', 0)) * 100,  # Convert to percentage
+                    similarity_score=result.get('similarity_score'),
+                    keywords=result.get('keywords'),
+                    description=result.get('description'),
+                    date=result.get('posted_date'),
+                    organizationid=result.get('organization_id'),
+                    organization_name=result.get('organization_name'),
+                    numberofopenings=result.get('openings_count'),
+                    industryname=result.get('industry'),
+                    sectorname=result.get('sector'),
+                    functionalareaname=result.get('functional_area'),
+                    functionalrolename=result.get('functional_role'),
+                    aveexp=result.get('experience', {}).get('avg') if isinstance(result.get('experience'), dict) else None,
+                    avewage=result.get('salary', {}).get('avg') if isinstance(result.get('salary'), dict) else None,
+                    gendercode=result.get('gender_preference'),
+                    highestqualification=result.get('qualification'),
+                    statename=result.get('location', {}).get('state') if isinstance(result.get('location'), dict) else None,
+                    districtname=result.get('location', {}).get('district') if isinstance(result.get('location'), dict) else None,
+                    keywords_matched=result.get('matched_skills'),
+                    user_skills_matched=result.get('matched_skills')
+                )
+                job_results.append(job_result)
+                
+            except Exception as e:
+                logger.error(f"Error processing result {i}: {e}")
+                continue
         
         logger.info(f"Production search completed: {search_results['total_found']} results in {search_results['processing_time_ms']}ms")
         
-        return search_results
+        return JobSearchResponse(
+            jobs=job_results,
+            query_skills=request.skills,
+            total_found=search_results.get('total_found', len(job_results)),
+            processing_time_ms=search_results.get('processing_time_ms', 0)
+        )
         
     except Exception as e:
         logger.error(f"Production job search failed: {e}")
@@ -545,23 +610,42 @@ async def consume_api_test_endpoint():
 # Production system management endpoints
 
 @router.get("/search_suggestions")
-async def get_search_suggestions(q: str, context: str = None):
-    """Get intelligent search suggestions with AI enhancement"""
+async def get_search_suggestions(q: str):
+    """Get search suggestions from database sector_master table keywords"""
     try:
-        if not production_search_service or not production_search_service.is_initialized:
-            return {"suggestions": [], "message": "Production service not ready"}
+        from services.database_suggestion_service import DatabaseSuggestionService
         
-        # Parse context skills if provided
-        context_skills = []
-        if context:
-            context_skills = [skill.strip() for skill in context.split(',') if skill.strip()]
+        logger.info(f"Search suggestions - Query: '{q}'")
         
-        suggestions = await production_search_service.get_search_suggestions(q, context_skills)
-        return suggestions
+        if len(q.strip()) < 2:
+            # For very short queries or empty queries, return no suggestions
+            return {
+                "suggestions": [],
+                "source": "empty_query",
+                "query": q,
+                "total_found": 0
+            }
+        
+        # Search matching keywords without any exclusions
+        result = await DatabaseSuggestionService.search_skills_advanced(
+            query=q,
+            excluded_skills=[],  # No exclusions - always search everything
+            limit=10
+        )
+        
+        # Format response to match frontend expectations
+        simple_suggestions = [item['skill'] for item in result.get('suggestions', [])]
+        
+        return {
+            "suggestions": simple_suggestions,
+            "source": "database_search", 
+            "query": q,
+            "total_found": result.get('total_found', 0)
+        }
         
     except Exception as e:
-        logger.error(f"Failed to get search suggestions: {e}")
-        return {"suggestions": [], "error": str(e)}
+        logger.error(f"Failed to get database search suggestions: {e}")
+        return {"suggestions": [], "error": str(e), "source": "error"}
 
 
 @router.get("/service_status")
