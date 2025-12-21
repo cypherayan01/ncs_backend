@@ -142,7 +142,7 @@ async def upload_cv_enhanced(cv_file: UploadFile = File(...)) -> CVAnalysisRespo
                 # Search similar jobs
                 similar_jobs = await vector_store.search_similar_jobs(
                     profile_embedding,
-                    top_k=30
+                    top_k=15
                 )
 
                 if similar_jobs:
@@ -179,6 +179,8 @@ async def upload_cv_enhanced(cv_file: UploadFile = File(...)) -> CVAnalysisRespo
 
                     total_jobs = len(ranked_jobs)
 
+
+
             except Exception as job_search_error:
                 logger.error(f"Job search failed during CV processing: {job_search_error}")
                 # Continue without job results
@@ -190,9 +192,12 @@ async def upload_cv_enhanced(cv_file: UploadFile = File(...)) -> CVAnalysisRespo
 
         # Success response
         success_message = f"Successfully processed your CV! "
+        
 
         if jobs_found:
+            #filered_jobs= jobs_found[:10].copy()
             success_message += f"Found {len(jobs_found)} matching jobs with {len(cv_profile.skills)} extracted skills."
+            
         else:
             success_message += f"Extracted {len(cv_profile.skills)} skills. Try refining your CV for better job matches."
 
@@ -355,11 +360,11 @@ async def upload_file(file: UploadFile = File(...)):
                     
                     # Get complete job details from database
                     from db.job_repository import get_complete_job_details
-                    job_ids = [job["ncspjobid"] for job in ranked_jobs[:20]]  # Limit to top 20
+                    job_ids = [job["ncspjobid"] for job in ranked_jobs[:20]]  
                     complete_jobs = await get_complete_job_details(job_ids)
                     
-                    # Format results similar to legacy format but with enhanced data
-                    for job_data in ranked_jobs[:20]:
+                    
+                    for job_data in ranked_jobs[:10]:
                         complete_job = next(
                             (j for j in complete_jobs if j["ncspjobid"] == job_data["ncspjobid"]), 
                             {}

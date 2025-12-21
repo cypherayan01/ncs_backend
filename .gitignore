@@ -9,5 +9,3 @@ node_modules/
 dist/
 build/
 *.log
-faiss_job_index.bin
-job_metadata.pkl

@@ -93,7 +93,7 @@ class GPTService:
 
         # Prepare job data for GPT
         processed_jobs = []
-        for job in jobs[:25]:  # Limit to top 25 for GPT processing
+        for job in jobs[:25]:  
             processed_job = {
                 "ncspjobid": job["ncspjobid"],
                 "title": job["title"],

@@ -163,7 +163,7 @@ class FAISSVectorStore:
                     job_data['similarity'] = float(similarity)
                     results.append(job_data)
 
-            logger.info(f"FAISS search: found {len(indices[0])} total results, {len(results)} passed similarity threshold (>0.2)")
+            logger.info(f"FAISS search: found {len(indices[0])} total results, {len(results)} passed similarity threshold (>0.4)")
             logger.info(f"Top similarity scores: {similarities[0][:min(10, len(similarities[0]))].tolist()}")
             return results
 
