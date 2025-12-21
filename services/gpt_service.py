@@ -116,14 +116,28 @@ Jobs to rank:
 
 Instructions:
 1. Rank jobs from best to worst match based on skill alignment
-2. Assign match_percentage between 100-20 based on how well skills align with job requirements
-3. Consider exact skill matches, related skills, and transferable skills
-4. Higher percentage for closer skill matches
-5. Return ONLY valid JSON array
-6. Give me only unique ncspjobid in the json array correctly.
-7. While evaluating and reranking the Jobs according to the job seeker's skills, Give highest weightage to required skills matching, then job description alignment and then job title.
-8.Ensure that the match_percentage closely aligns with the similarity score obtained from the FAISS search, with final values normalized to fall within the range of 20 to 100.
-Required format: [{{"ncspjobid": 123, "title": "Job Title", "match_percentage": 85}}, ...]
+2. Only give jobs that have at least some relevance to the skills provided in the title, keywords, or description
+3. Assign match_percentage between 100-20 based on how well skills align with job requirements
+4. Consider exact skill matches, related skills, and transferable skills
+5. Higher percentage for closer skill matches
+6. Return ONLY valid JSON array
+7. Give me only unique ncspjobid in the json array correctly.
+8. While evaluating and reranking the Jobs according to the job seeker's skills, Give highest weightage to required skills matching, then job description alignment and then job title.
+9. Ensure that the match_percentage closely aligns with the similarity score obtained from the FAISS search, with final values normalized to fall within the range of 20 to 100.
+10. For each job, generate a STRICTLY NON-GENERIC match_reason.
+   The match_reason MUST explicitly justify the assigned match_percentage by:
+   - Listing specific REQUIRED skills that match the job seeker's skills
+   - Explaining WHY this job scored higher or lower than other similar jobs (e.g., "lacks X skill", "covers only Y of Z core skills", "matches title but not core tools")
+   - If match_percentage < 100, the reason MUST clearly state what prevents it from being 100
+   - If two jobs are similar, the reason MUST explain the score difference logically based on skill relevance for that job.
+   - Reference alignment differences across required skills >  job title  >job description (in that order)
+
+   DO NOT use generic phrases such as:
+   "excellent match", "strong fit", "good alignment", "well suited", "closely matches"
+
+   The match_reason MUST be factual, comparative, and skill-specific, written in ONE concise line.
+
+Required format: [{{"ncspjobid": 123, "title": "Job Title", "match_percentage": 85, "match_reason": "Strong match with Python and data analysis skills required for this role"}}, ...]
 """
 
         try:
@@ -262,10 +276,19 @@ Required format: [{{"ncspjobid": 123, "title": "Job Title", "match_percentage": 
             # Cap at reasonable limits
             match_percentage = max(25, min(98, match_percentage))
 
+            # Generate match reason based on matched skills
+            match_reason = GPTService._generate_match_reason(
+                user_skills_matched, 
+                matched_job_keywords,
+                job_title,
+                match_percentage
+            )
+
             fallback_jobs.append({
                 "ncspjobid": job["ncspjobid"],
                 "title": job["title"],
                 "match_percentage": round(match_percentage, 1),
+                "match_reason": match_reason,
                 "keywords_matched": matched_job_keywords,
                 "keywords_unmatched": unmatched_job_keywords,
                 "user_skills_matched": user_skills_matched,
@@ -273,6 +296,53 @@ Required format: [{{"ncspjobid": 123, "title": "Job Title", "match_percentage": 
                 "similarity_used": round(similarity, 3)
             })
         return fallback_jobs
+
+    @staticmethod
+    def _generate_match_reason(user_skills_matched: List[str], 
+                              matched_job_keywords: List[str],
+                              job_title: str,
+                              match_percentage: float) -> str:
+        """Generate a one-line explanation for why this job matches"""
+        
+        if not user_skills_matched and not matched_job_keywords:
+            return f"Partial relevance to {job_title} role based on semantic similarity"
+        
+        # Extract just skill names without the location info (keywords, title, etc.)
+        clean_skills = []
+        for skill in user_skills_matched[:3]:  # Take top 3 matched skills
+            skill_name = skill.split(' (')[0] if ' (' in skill else skill
+            clean_skills.append(skill_name)
+        
+        if match_percentage >= 80:
+            if len(clean_skills) >= 3:
+                return f"Excellent match with {', '.join(clean_skills[:2])} and {clean_skills[2]} aligning perfectly with job requirements"
+            elif len(clean_skills) >= 2:
+                return f"Strong alignment with {clean_skills[0]} and {clean_skills[1]} skills matching core job requirements"
+            elif clean_skills:
+                return f"High relevance with {clean_skills[0]} expertise directly matching the {job_title} position"
+            else:
+                return f"Strong match based on job requirements alignment with candidate profile"
+        
+        elif match_percentage >= 60:
+            if len(clean_skills) >= 2:
+                return f"Good match with {clean_skills[0]} and {clean_skills[1]} skills relevant to this role"
+            elif clean_skills:
+                return f"Relevant match with {clean_skills[0]} skill applicable to {job_title} responsibilities"
+            else:
+                return f"Moderate alignment with {job_title} requirements based on profile analysis"
+        
+        elif match_percentage >= 40:
+            if clean_skills:
+                skills_text = clean_skills[0] if len(clean_skills) == 1 else f"{clean_skills[0]} and related skills"
+                return f"Partial match with {skills_text} having some relevance to this position"
+            else:
+                return f"Some alignment with {job_title} role based on transferable skills"
+        
+        else:
+            if clean_skills:
+                return f"Limited match with {clean_skills[0]} having indirect relevance to job requirements"
+            else:
+                return f"Basic relevance to {job_title} role with potential for skill development"
 
 
 

@@ -158,7 +158,7 @@ class FAISSVectorStore:
             # Prepare results
             results = []
             for i, (similarity, idx) in enumerate(zip(similarities[0], indices[0])):
-                if idx >= 0 and float(similarity) > 0.4:
+                if idx >= 0 and float(similarity) > 0.5:
                     job_data = self.job_metadata[idx].copy()
                     job_data['similarity'] = float(similarity)
                     results.append(job_data)

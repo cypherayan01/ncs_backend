@@ -39,6 +39,7 @@ class JobResult(BaseModel):
     ncspjobid: str
     title: str
     match_percentage: float = Field(..., ge=0, le=100)
+    match_reason: Optional[str] = None
     similarity_score: Optional[float] = None
     keywords: Optional[str] = None
     description: Optional[str] = None

@@ -85,6 +85,7 @@ async def search_jobs(request: JobSearchRequest) -> JobSearchResponse:
                 ncspjobid=job_data["ncspjobid"],
                 title=job_data["title"],
                 match_percentage=job_data["match_percentage"],
+                match_reason=job_data.get("match_reason"),
                 similarity_score=next((j.get("similarity") for j in similar_jobs if j["ncspjobid"] == job_data["ncspjobid"]), None),
                 keywords=complete_job.get("keywords"),
                 description=complete_job.get("description"),
