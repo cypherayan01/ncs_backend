@@ -27,6 +27,8 @@ from services.chat_service import EnhancedChatService, CVChatService
 # Import controllers
 from controllers import job_router, chat_router, cv_router, course_router
 from controllers import job_controller, chat_controller, cv_controller, course_controller
+from controllers import ai_chat_router
+from controllers.ai_chat_controller import init_ai_chat_service
 
 # Import utils
 from utils.cv_processor import CVProcessor
@@ -90,6 +92,10 @@ async def lifespan(app: FastAPI):
     chat_controller.init_services(enhanced_chat_service)
     cv_controller.init_services(embedding_service, vector_store, gpt_service, cv_chat_service, cv_processor)
     course_controller.init_services(course_service)
+    
+    # Initialize AI chat service with shared services
+    init_ai_chat_service(embedding_service, vector_store, gpt_service)
+    logger.info("✓ AI Chat Service initialized successfully")
 
     logger.info("=== API Started Successfully ===")
     yield
@@ -145,6 +151,7 @@ app.include_router(job_router)
 app.include_router(chat_router)
 app.include_router(cv_router)
 app.include_router(course_router)
+app.include_router(ai_chat_router.router)  # New AI-powered chat
 
 
 # Health check endpoint

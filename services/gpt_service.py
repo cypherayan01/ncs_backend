@@ -344,6 +344,78 @@ Required format: [{{"ncspjobid": 123, "title": "Job Title", "match_percentage": 
             else:
                 return f"Basic relevance to {job_title} role with potential for skill development"
 
+    async def analyze_with_gpt(self, prompt: str, response_format: str = "text") -> Any:
+        """
+        General purpose GPT analysis method
+        
+        Args:
+            prompt: The prompt to send to GPT
+            response_format: "text" or "json" expected response format
+            
+        Returns:
+            Parsed response based on format
+        """
+        try:
+            response = azure_client.chat.completions.create(
+                model=gpt_deployment,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": f"You are an AI assistant. {'Return only valid JSON.' if response_format == 'json' else 'Provide helpful responses.'}"
+                    },
+                    {"role": "user", "content": prompt}
+                ],
+                temperature=0.1,
+                max_tokens=1000
+            )
+            
+            content = response.choices[0].message.content.strip()
+            
+            if response_format == "json":
+                # Clean JSON response
+                content = re.sub(r'```json\s*', '', content)
+                content = re.sub(r'\s*```', '', content)
+                content = content.strip()
+                return json.loads(content)
+            
+            return content
+            
+        except Exception as e:
+            logger.error(f"GPT analysis failed: {e}")
+            if response_format == "json":
+                return {}
+            return ""
+    
+    async def generate_response(self, prompt: str) -> str:
+        """
+        Generate a natural language response using GPT
+        
+        Args:
+            prompt: The prompt for generating response
+            
+        Returns:
+            Generated text response
+        """
+        try:
+            response = azure_client.chat.completions.create(
+                model=gpt_deployment,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": "You are a helpful job search assistant. Provide concise, friendly, and professional responses."
+                    },
+                    {"role": "user", "content": prompt}
+                ],
+                temperature=0.7,
+                max_tokens=200
+            )
+            
+            return response.choices[0].message.content.strip()
+            
+        except Exception as e:
+            logger.error(f"Response generation failed: {e}")
+            return "I can help you find jobs. Please tell me about your skills or preferred location."
+
 
 
 class QueryClassificationService:

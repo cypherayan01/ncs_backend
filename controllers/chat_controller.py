@@ -30,10 +30,9 @@ async def enhanced_chat_endpoint(request: ChatRequest) -> ChatResponse:
     except Exception as e:
         logger.error(f"Enhanced chat endpoint failed: {e}")
         return ChatResponse(
-            response="I'm here to help you find jobs! You can tell me your skills or ask about jobs in specific locations like 'Mumbai jobs'.",
+            response="This chatbot only supports job search by skills and/or location.",
             message_type="text",
-            chat_phase="profile_building",
-            suggestions=["My skills are...", "Jobs in Mumbai", "Remote work", "Entry level"]
+            chat_phase="profile_building"
         )
 
 

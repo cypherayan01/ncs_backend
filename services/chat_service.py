@@ -103,56 +103,251 @@ class EnhancedChatService:
         }
 
     async def handle_chat_message(self, request: ChatRequest) -> ChatResponse:
-        """Main chat handler that routes queries based on intent (skill-only, location-only, or skill+location)"""
-        message = request.message.lower().strip()
-        user_id = id(request)
-
+        """Strict agentic chatbot for job search by skills, location, or both"""
+        message = request.message.strip()
+        
         try:
-            # Reset fallback count if message has meaningful content
-            if len(message) > 3 and not message in ['okay', 'ok', 'yes', 'no']:
-                self.fallback_count[user_id] = 0
-
-            # Parse query intent - detect skill-only, location-only, or combined location + skill queries
-            query_intent = await self._parse_query_intent(message)
-            query_type = query_intent.get('query_type', 'general')
-
-            logger.info(f"=== Routing query with type: {query_type} ===")
-
-            # Route based on query type
-            if query_type in ['location_only', 'location_skill', 'skill_location']:
-                # Location-based search (with or without skills)
-                logger.info(f"Routing to location handler with skills: {query_intent.get('skills', [])}")
-                return await self._handle_location_job_query(request, query_intent)
-
-            elif query_type == 'skill_only':
-                # Skill-based search (no location)
-                logger.info(f"Routing to skill handler with skills: {query_intent.get('skills', [])}")
-                return await self._handle_skill_job_query(request, query_intent)
-
-            else:
-                # General conversation or unclear intent - use regular chat
-                logger.info("Routing to regular chat handler")
-                return await self._handle_regular_chat(request)
-
-        except Exception as e:
-            logger.error(f"Enhanced chat failed: {e}")
-            # Track fallback to prevent loops
-            self.fallback_count[user_id] = self.fallback_count.get(user_id, 0) + 1
-
-            if self.fallback_count.get(user_id, 0) > 2:
-                # After 2 fallbacks, provide more specific guidance
+            
+            intent = self._classify_intent(message)
+            logger.info(f"Classified intent for chat message{intent}")
+            logger.info(f"Intent classified as: {intent['type']}")
+            
+            if intent['type'] == 'SKILL_ONLY':
+                return await self._handle_skill_search(intent['skills'])
+                
+            elif intent['type'] == 'LOCATION_ONLY':
+                return await self._handle_location_search(intent['location'])
+                
+            elif intent['type'] == 'SKILL_AND_LOCATION':
+                return await self._handle_skill_location_search(intent['skills'], intent['location'])
+                
+            else:  # INVALID_QUERY
                 return ChatResponse(
-                    response="Let me help you get started! Here are some specific examples:\n\n1. 'Show me Python jobs in Mumbai'\n2. 'Data Entry positions in Delhi'\n3. 'I know Python and React'\n4. Upload your CV using the file upload option",
+                    response="This chatbot only supports job search by skills and/or location.",
                     message_type="text",
-                    chat_phase="intro",
-                    suggestions=["Python jobs in Mumbai", "Data Entry in Delhi", "Upload CV", "I know Python"]
+                    chat_phase="job_searching",
+                    jobs=[]
                 )
-
+                
+        except Exception as e:
+            logger.error(f"Chat handler failed: {e}")
             return ChatResponse(
-                response="I can help you find jobs! You can ask about specific locations like 'Jobs in Mumbai' or tell me about your skills.",
-                message_type="text",
-                chat_phase="profile_building",
-                suggestions=["Jobs in Mumbai", "My skills are...", "Remote work", "Entry level jobs"]
+                response="This chatbot only supports job search by skills and/or location.",
+                message_type="text", 
+                chat_phase="job_searching",
+                jobs=[]
+            )
+
+    def _classify_intent(self, message: str) -> Dict[str, Any]:
+        """Classify intent into SKILL_ONLY, LOCATION_ONLY, SKILL_AND_LOCATION, or INVALID_QUERY"""
+        message_lower = message.lower()
+        
+        # Extract skills and location
+        skills = self._extract_skills_from_text(message_lower)
+        location = self._extract_location_from_message(message_lower)
+        
+        # Determine intent based on presence of skills and location
+        if skills and location:
+            return {
+                'type': 'SKILL_AND_LOCATION',
+                'skills': skills,
+                'location': location
+            }
+        elif skills and not location:
+            return {
+                'type': 'SKILL_ONLY',
+                'skills': skills,
+                'location': None
+            }
+        elif location and not skills:
+            return {
+                'type': 'LOCATION_ONLY',
+                'skills': [],
+                'location': location
+            }
+        else:
+            return {
+                'type': 'INVALID_QUERY',
+                'skills': [],
+                'location': None
+            }
+
+    async def _handle_skill_search(self, skills: List[str]) -> ChatResponse:
+        """Handle skill-only search using existing /search_jobs endpoint logic"""
+        from models.job import JobSearchRequest
+        from services.embedding_service import LocalEmbeddingService
+        from services.vector_store import FAISSVectorStore  
+        from services.gpt_service import GPTService
+        from db.job_repository import get_complete_job_details
+        
+        try:
+            # Create services (same as in job_controller)
+            embedding_service = LocalEmbeddingService()
+            vector_store = FAISSVectorStore()
+            gpt_service = GPTService()
+            
+            # Use same logic as /search_jobs endpoint
+            skills_text = await gpt_service.expand_skills_text(skills)
+            skills_embedding = await embedding_service.get_embedding(skills_text)
+            similar_jobs = await vector_store.search_similar_jobs(skills_embedding, top_k=50)
+            
+            if not similar_jobs:
+                return ChatResponse(
+                    response="No job found matching your criteria.",
+                    message_type="jobs",
+                    chat_phase="job_searching", 
+                    jobs=[]
+                )
+            
+            # Re-rank with GPT (same as endpoint)
+            ranked_jobs = await gpt_service.rerank_jobs(skills, similar_jobs)
+            ranked_jobs.sort(key=lambda job: job.get("match_percentage", 0), reverse=True)
+            
+            # Get complete job details
+            job_ids = [job["ncspjobid"] for job in ranked_jobs[:20]]
+            complete_jobs = await get_complete_job_details(job_ids)
+            
+            # Format jobs for response
+            formatted_jobs = []
+            for job_data in ranked_jobs[:20]:
+                complete_job = next((j for j in complete_jobs if j["ncspjobid"] == job_data["ncspjobid"]), {})
+                
+                formatted_job = {
+                    "ncspjobid": job_data["ncspjobid"],
+                    "title": job_data["title"],
+                    "match_percentage": job_data["match_percentage"],
+                    "match_reason": job_data.get("match_reason"),
+                    "organization_name": complete_job.get("organization_name"),
+                    "statename": complete_job.get("statename"),
+                    "districtname": complete_job.get("districtname"),
+                    "keywords": complete_job.get("keywords"),
+                    "description": complete_job.get("description"),
+                    "avewage": complete_job.get("avewage"),
+                    "aveexp": complete_job.get("aveexp"),
+                    "functionalrolename": complete_job.get("functionalrolename"),
+                    "industryname": complete_job.get("industryname")
+                }
+                formatted_jobs.append(formatted_job)
+            
+            return ChatResponse(
+                response=f"Found {len(formatted_jobs)} jobs matching your skills.",
+                message_type="jobs",
+                chat_phase="job_searching",
+                jobs=formatted_jobs
+            )
+            
+        except Exception as e:
+            logger.error(f"Skill search failed: {e}")
+            return ChatResponse(
+                response="No job found matching your criteria.",
+                message_type="jobs", 
+                chat_phase="job_searching",
+                jobs=[]
+            )
+
+    async def _handle_location_search(self, location: str) -> ChatResponse:
+        """Handle location-only search"""
+        from config.database import DatabasePool
+        
+        try:
+            async with DatabasePool.acquire() as conn:
+                # Query jobs by location only
+                query = """
+                    SELECT ncspjobid, title, organization_name, statename, districtname,
+                           keywords, description, avewage, aveexp, functionalrolename, industryname
+                    FROM vacancies_summary 
+                    WHERE LOWER(statename) LIKE LOWER($1) OR LOWER(districtname) LIKE LOWER($1)
+                    LIMIT 50
+                """
+                
+                location_pattern = f"%{location}%"
+                rows = await conn.fetch(query, location_pattern)
+                
+                if not rows:
+                    return ChatResponse(
+                        response="No job found matching your criteria.",
+                        message_type="jobs",
+                        chat_phase="job_searching",
+                        jobs=[]
+                    )
+                
+                # Format jobs for response
+                jobs = []
+                for row in rows:
+                    job = {
+                        "ncspjobid": row["ncspjobid"],
+                        "title": row["title"],
+                        "organization_name": row["organization_name"],
+                        "statename": row["statename"],
+                        "districtname": row["districtname"],
+                        "keywords": row["keywords"],
+                        "description": row["description"],
+                        "avewage": row["avewage"],
+                        "aveexp": row["aveexp"],
+                        "functionalrolename": row["functionalrolename"],
+                        "industryname": row["industryname"]
+                    }
+                    jobs.append(job)
+                
+                return ChatResponse(
+                    response=f"Found {len(jobs)} jobs in {location}.",
+                    message_type="jobs",
+                    chat_phase="job_searching",
+                    jobs=jobs
+                )
+                
+        except Exception as e:
+            logger.error(f"Location search failed: {e}")
+            return ChatResponse(
+                response="No job found matching your criteria.",
+                message_type="jobs",
+                chat_phase="job_searching", 
+                jobs=[]
+            )
+
+    async def _handle_skill_location_search(self, skills: List[str], location: str) -> ChatResponse:
+        """Handle search by both skills and location"""
+        try:
+            # First get skill-based results
+            skill_response = await self._handle_skill_search(skills)
+            
+            if not skill_response.jobs:
+                return ChatResponse(
+                    response="No job found matching your criteria.",
+                    message_type="jobs",
+                    chat_phase="job_searching",
+                    jobs=[]
+                )
+            
+            # Filter skill results by location
+            location_filtered = []
+            for job in skill_response.jobs:
+                job_location = f"{job.get('statename', '')} {job.get('districtname', '')}".lower()
+                if location.lower() in job_location:
+                    location_filtered.append(job)
+            
+            if not location_filtered:
+                return ChatResponse(
+                    response="No job found matching your criteria.",
+                    message_type="jobs",
+                    chat_phase="job_searching",
+                    jobs=[]
+                )
+            
+            return ChatResponse(
+                response=f"Found {len(location_filtered)} jobs matching your skills in {location}.",
+                message_type="jobs",
+                chat_phase="job_searching", 
+                jobs=location_filtered
+            )
+            
+        except Exception as e:
+            logger.error(f"Skill+location search failed: {e}")
+            return ChatResponse(
+                response="No job found matching your criteria.",
+                message_type="jobs",
+                chat_phase="job_searching",
+                jobs=[]
             )
 
     async def _parse_query_intent(self, message: str) -> Dict[str, Any]:

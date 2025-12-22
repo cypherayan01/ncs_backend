@@ -5,6 +5,7 @@ from pydantic import BaseModel
 class ChatRequest(BaseModel):
     message: str
     chat_phase: str = "intro"
+    user_id: Optional[str] = None  # Optional user ID for session management
     user_profile: Optional[Dict] = None
     conversation_history: Optional[List[Dict]] = []
 
