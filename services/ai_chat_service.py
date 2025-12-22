@@ -120,6 +120,7 @@ class AIAgenticChatService:
         - job_search: User wants to search for jobs
         - skill_mention: User is mentioning their skills
         - location_mention: User is mentioning a location
+        - if the mentioned location name doesnot come under India then return that time to file jobs in India only.
         - experience_mention: User is mentioning their experience
         - preference_mention: User is stating preferences (salary, job type, etc.)
         - greeting: User is greeting
@@ -334,12 +335,13 @@ class AIAgenticChatService:
         {json.dumps(entities, indent=2)}
         
         IMPORTANT RULES:
-        1. If we have skills OR location, we can perform_search immediately
+        1. If we have skills OR location, we can perform_search immediately but that location should be under India only or else give response to search in India Only .
         2. Don't ask for location if user only wants skill-based search
         3. Don't ask for skills if user only wants location-based search
         4. Remember information from previous messages in the conversation
         5. If context_complete is True, perform_search
-        
+        6. Always understand the indent of the user carefully before taking any action.
+        7. Indent should be job search based on location ,skill or both. If you are not sure then clarify the ambiguity first.
         Available Actions:
         1. ask_for_skills - Ask user about their skills (only if no skills and no location)
         2. ask_for_location - Ask user about preferred location (only if no skills and no location)

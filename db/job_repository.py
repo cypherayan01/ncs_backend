@@ -18,7 +18,7 @@ async def get_complete_job_details(job_ids: List[str]) -> List[Dict]:
         try:
             rows = await conn.fetch("""
                 SELECT
-                    ncspjobid, title, keywords, 
+                    ncspjobid, title, keywords,
                      description as description,
                     CASE WHEN date IS NOT NULL THEN TO_CHAR(date, 'YYYY-MM-DD') ELSE NULL END as date,
                     organizationid, organization_name, numberofopenings,
